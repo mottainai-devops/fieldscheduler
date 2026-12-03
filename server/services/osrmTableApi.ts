@@ -113,8 +113,9 @@ function extractAndSortDurations(
   const customerDurations: OptimizedCustomer[] = [];
   
   for (let i = 0; i < customers.length; i++) {
-    const duration = firstRow[i + 1]; // +1 because index 0 is the starting point
-    const distance = distances[i + 1];
+    // destinations=1;...;N excludes the origin, so column 0 is the first customer.
+    const duration = firstRow[i];
+    const distance = distances[i];
     
     if (duration !== undefined && distance !== undefined) {
       customerDurations.push({
@@ -197,4 +198,3 @@ export function calculateRouteTotals(optimizedCustomers: OptimizedCustomer[]) {
     totalDistanceKm: (totalDistance / 1000).toFixed(2),
   };
 }
-
