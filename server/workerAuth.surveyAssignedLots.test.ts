@@ -17,6 +17,9 @@ vi.mock("./phonePinSessions", () => ({ PHONE_PIN_SESSION_HEADER: "x-test-session
 import { workerAuthRouter } from "./routers/workerAuth";
 
 const worker = { id: 17, name: "Synthetic worker", email: "worker@example.invalid", role: "cherry_picker", status: "active", preferredWebhookType: "monthly" };
+// Actual buildUserResponse shape from mottainai-platform-backend
+// src/Routes/V1/users.js at 2eecaba67f47b98bf9f4eaa1d19dbb4046aa9fb2;
+// ordinary operationalLots lose webhooks/IDs/numbers before reaching this router.
 const sparseLot = { lotCode: "DIC-410", lotName: "Lot 410", companyName: "Synthetic company" };
 const scopedLots = [410, 414].map(n => ({
   lotCode: `DIC-${n}`, lotName: `Scoped lot ${n}`, companyName: "Synthetic scope",

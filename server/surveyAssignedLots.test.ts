@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSurveyAssignedLots } from "./surveyAssignedLots";
 
-// Ordinary Survey buildUserResponse emits only these three lot fields, not
-// upstream webhook metadata. Do not test ordinary users with an enriched fixture.
+// Production serializer: mottainai-platform-backend src/Routes/V1/users.js,
+// buildUserResponse, source revision 2eecaba67f47b98bf9f4eaa1d19dbb4046aa9fb2.
+// It emits only these three lot fields, not upstream webhook metadata.
+// Do not test ordinary users with an enriched fixture; all values are synthetic.
 const sparseLot = { lotCode: "DIC-410", lotName: "Lot 410", companyName: "Synthetic company" };
 const scopedLots = [410, 414].map(n => ({
   lotCode: `DIC-${n}`,
