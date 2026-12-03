@@ -454,11 +454,10 @@ export const workerAuthRouter = router({
         if (!worker) throw new Error("Failed to provision supervisor worker record");
       }
 
-       // Step 5: Return worker + Survey App token + lot cache
-      // assignedLots comes from buildUserResponse in the Survey App /users/login response.
-      // Each lot: { lotCode, lotName, companyName }
-      // C1/C2/C3/D5: Enrich each lot with paytWebhook + monthlyWebhook from admin dashboard
-      // so the client can resolve webhook URLs from the local cache without hitting the admin API at pickup time.
+      // Step 5: Return worker + Survey App token + lot cache.
+      // Use the verified Survey response (not worker.role or a client role).
+      // Only companyless cherry_picker lots keep supplied metadata; ordinary
+      // users retain the existing company-bound lots.list enrichment.
       const assignedLots = await buildSurveyAssignedLots(surveyUser);
 
       return {
@@ -1028,7 +1027,6 @@ export const workerAuthRouter = router({
     }))
     .query(async ({ input }) => {
       const SURVEY_API = process.env.SURVEY_API_URL || "https://upwork.kowope.xyz";
-      const ADMIN_API = process.env.ADMIN_DASHBOARD_URL || "https://admin.kowope.xyz";
 
       // Fetch fresh user data from Survey App using the stored token
       let surveyUser: any;
@@ -1045,6 +1043,7 @@ export const workerAuthRouter = router({
         throw new Error(err?.message || "Failed to fetch Survey App user");
       }
 
+      // Same exact-role/company gate as login, based only on verified /users/me.
       const assignedLots = await buildSurveyAssignedLots(surveyUser);
 
       return { assignedLots };

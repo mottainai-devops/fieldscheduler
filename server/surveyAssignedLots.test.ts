@@ -1,62 +1,115 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSurveyAssignedLots } from "./surveyAssignedLots";
 
-describe("buildSurveyAssignedLots", () => {
-  it("preserves Franchisee-scoped upstream webhook metadata without a public all-lots lookup", async () => {
-    const fetchImpl = vi.fn();
-    const result = await buildSurveyAssignedLots(
-      {
-        companyId: null,
-        assignedLots: [
-          { lotCode: "DIC-410", lotName: "Lot 410", companyName: "Scoped Franchisee", paytWebhook: "payt", monthlyWebhook: "monthly" },
-        ],
-      },
-      { fetchImpl },
-    );
+// Ordinary Survey buildUserResponse emits only these three lot fields, not
+// upstream webhook metadata. Do not test ordinary users with an enriched fixture.
+const sparseLot = { lotCode: "DIC-410", lotName: "Lot 410", companyName: "Synthetic company" };
+const scopedLots = [410, 414].map(n => ({
+  lotCode: `DIC-${n}`,
+  lotName: `Scoped lot ${n}`,
+  companyName: "Synthetic scope",
+  paytWebhook: `https://payt.invalid/${n}`,
+  monthlyWebhook: `https://monthly.invalid/${n}`,
+  lotId: n + 1000,
+  lotNumber: n,
+  location: "not-for-cache",
+  customers: [{ private: "not-for-cache" }],
+}));
+const scopedExpected = scopedLots.map(({ location, customers, ...lot }) => lot);
+const emptyMetadata = { paytWebhook: null, monthlyWebhook: null, lotId: null, lotNumber: null };
 
+function adminResponse(lots: unknown[]) {
+  return { ok: true, json: async () => [{ result: { data: { json: { lots } } } }] };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("buildSurveyAssignedLots — limited companyless cherry_picker scope", () => {
+  it.each([null, undefined, ""])("preserves supplied prefixed 410/414 fields with companyId=%s, no fetch or widening", async companyId => {
+    const fetchImpl = vi.fn(() => { throw new Error("no lookup permitted"); });
+    vi.stubGlobal("fetch", fetchImpl);
+    const result = await buildSurveyAssignedLots({ role: "cherry_picker", companyId, assignedLots: scopedLots });
+    expect(result).toEqual(scopedExpected);
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(result).toEqual([
-      expect.objectContaining({
-        lotCode: "DIC-410",
-        paytWebhook: "payt",
-        monthlyWebhook: "monthly",
-        lotNumber: 410,
-      }),
-    ]);
+    expect(result.map(lot => lot.lotCode)).toEqual(["DIC-410", "DIC-414"]);
   });
 
-  it("retains the existing company-bound enrichment behavior for ordinary users", async () => {
-    const fetchImpl = vi.fn(async () => ({
-      ok: true,
-      json: async () => [{ result: { data: { json: { lots: [{ lotCode: "REG-001", paytWebhook: "payt", monthlyWebhook: "monthly", id: 7, lotNumber: 1 }] } } } }],
-    }));
-    const result = await buildSurveyAssignedLots(
-      { companyId: "COMPANY-A", assignedLots: [{ lotCode: "REG-001", lotName: "Regular lot" }] },
-      { adminApi: "https://admin.example", fieldSchedulerServiceToken: "test-service-token", fetchImpl },
-    );
-
-    expect(fetchImpl).toHaveBeenCalledOnce();
-    expect(fetchImpl.mock.calls[0]?.[0]).toContain("lots.lookupForFieldScheduler");
-    expect(fetchImpl.mock.calls[0]?.[1]?.headers).toMatchObject({
-      "x-field-scheduler-service-token": "test-service-token",
-    });
-    expect(result).toEqual([
-      expect.objectContaining({ lotCode: "REG-001", paytWebhook: "payt", monthlyWebhook: "monthly", lotId: 7 }),
-    ]);
+  it("does not invent missing metadata or infer lotNumber from a prefixed code", async () => {
+    const fetchImpl = vi.fn();
+    expect(await buildSurveyAssignedLots({ role: "cherry_picker", assignedLots: [sparseLot] }, { fetchImpl }))
+      .toEqual([{ ...sparseLot, ...emptyMetadata }]);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("uses no private location or customer data in a cache entry", async () => {
+  it("preserves explicit empty strings and zero values; removes unrelated fields and invalid scoped rows", async () => {
     const result = await buildSurveyAssignedLots({
-      assignedLots: [{ lotCode: "MOT-027", lotName: "Lot 027" }],
+      role: "cherry_picker",
+      assignedLots: [null, { lotCode: "" }, { ...scopedLots[0], lotName: "", companyName: null, paytWebhook: "", monthlyWebhook: null, lotId: 0, lotNumber: 0 }] as any,
     });
-    expect(result[0]).toEqual({
-      lotCode: "MOT-027",
-      lotName: "Lot 027",
-      companyName: null,
-      paytWebhook: null,
-      monthlyWebhook: null,
-      lotId: null,
-      lotNumber: 27,
+    expect(result).toEqual([{ lotCode: "DIC-410", lotName: "", companyName: null, paytWebhook: "", monthlyWebhook: null, lotId: 0, lotNumber: 0 }]);
+  });
+
+  it.each(["user", "supervisor", "field_supervisor", "admin", "superadmin", "CHERRY_PICKER", "Cherry_Picker", "cherry_picker ", "franchisee", "field_manager", null, undefined])
+    ("does not enable preservation for companyless role %s", async role => {
+      const fetchImpl = vi.fn();
+      const result = await buildSurveyAssignedLots({ role, companyId: null, assignedLots: scopedLots }, { fetchImpl });
+      // Legacy spread shape is retained for ordinary users; upstream metadata is
+      // overwritten by null enrichment rather than trusted without the role gate.
+      expect(result).toEqual(scopedLots.map(lot => ({ ...lot, ...emptyMetadata })));
+      expect(fetchImpl).not.toHaveBeenCalled();
     });
+
+  it.each(["user", "supervisor", "field_supervisor", "cherry_picker", "admin", null, undefined])
+    ("retains actual legacy lots.list lookup for company-bound role %s and sparse serializer", async role => {
+      const fetchImpl = vi.fn(async () => adminResponse([
+        { lotCode: "DIC-410", paytWebhook: "https://legacy-payt.invalid/410", monthlyWebhook: "https://legacy-monthly.invalid/410", id: 71, lotNumber: 410 },
+        { lotCode: "DIC-414", id: 72 }, // unassigned; must never be appended
+      ]));
+      const result = await buildSurveyAssignedLots({ role, companyId: "SYNTHETIC-COMPANY", assignedLots: [sparseLot] }, { adminApi: "https://admin.invalid", fetchImpl });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+      const parsed = new URL(url);
+      expect(parsed.origin).toBe("https://admin.invalid");
+      expect(parsed.pathname).toBe("/api/trpc/lots.list");
+      expect(parsed.searchParams.get("batch")).toBe("1");
+      expect(JSON.parse(parsed.searchParams.get("input")!)).toEqual({ "0": { json: { companyId: "SYNTHETIC-COMPANY", page: 1, limit: 200 } } });
+      expect(Object.keys(init)).toEqual(["signal"]);
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      expect(result).toEqual([{ ...sparseLot, paytWebhook: "https://legacy-payt.invalid/410", monthlyWebhook: "https://legacy-monthly.invalid/410", lotId: 71, lotNumber: 410 }]);
+    });
+
+  it("company-bound cherry_picker uses Admin values, not supplied scoped metadata", async () => {
+    const fetchImpl = vi.fn(async () => adminResponse([{ lotCode: "DIC-410", id: 71 }]));
+    expect(await buildSurveyAssignedLots({ role: "cherry_picker", companyId: "SYNTHETIC", assignedLots: [scopedLots[0]] }, { fetchImpl }))
+      .toEqual([{ ...scopedLots[0], ...emptyMetadata, lotId: 71 }]);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("ordinary sparse companyless response keeps absent names and null legacy metadata, without normalization", async () => {
+    const raw = [{ lotCode: "DIC-410" }, { lotCode: "", lotName: null, companyName: "" }];
+    expect(await buildSurveyAssignedLots({ role: "user", assignedLots: raw })).toEqual(raw.map(lot => ({ ...lot, ...emptyMetadata })));
+  });
+
+  it.each([
+    { label: "HTTP failure", response: { ok: false, json: async () => { throw new Error("must not parse"); } } },
+    { label: "tRPC error", response: { ok: true, json: async () => [{ error: { message: "synthetic" } }] } },
+    { label: "no collection", response: { ok: true, json: async () => ({}) } },
+    { label: "invalid collection", response: { ok: true, json: async () => [{ result: { data: { json: { lots: {} } } } }] } },
+  ])("keeps ordinary fallback on $label", async ({ response }) => {
+    const fetchImpl = vi.fn(async () => response);
+    expect(await buildSurveyAssignedLots({ role: "user", companyId: "SYNTHETIC", assignedLots: [sparseLot] }, { fetchImpl }))
+      .toEqual([{ ...sparseLot, ...emptyMetadata }]);
+  });
+
+  it("keeps ordinary fallback on network rejection and exact unmatched lotCode", async () => {
+    for (const fetchImpl of [vi.fn(async () => { throw new Error("offline"); }), vi.fn(async () => adminResponse([{ lotCode: "410", id: 71, lotNumber: 410 }]))]) {
+      expect(await buildSurveyAssignedLots({ role: "user", companyId: "SYNTHETIC", assignedLots: [sparseLot] }, { fetchImpl }))
+        .toEqual([{ ...sparseLot, ...emptyMetadata }]);
+    }
+  });
+
+  it.each([null, undefined, {}])("retains empty cache for non-array lots %s", async assignedLots => {
+    expect(await buildSurveyAssignedLots({ role: "cherry_picker", assignedLots: assignedLots as any })).toEqual([]);
+    expect(await buildSurveyAssignedLots({ role: "user", assignedLots: assignedLots as any })).toEqual([]);
   });
 });
